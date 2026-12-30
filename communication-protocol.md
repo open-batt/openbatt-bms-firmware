@@ -1,21 +1,21 @@
 # 📡 Communication Protocol
 
-OpenBMS firmware talks to a host over three ports:
+OpenBatt BMS Firmware talks to a host over three ports:
 
-- **UART** — 230400 baud, 8N1. The OpenBMS binary protocol: register read/write and commands, with an 8-bit additive checksum. Also used for bootloader entry.
+- **UART** — 230400 baud, 8N1. The OpenBatt BMS binary protocol: register read/write and commands, with an 8-bit additive checksum. Also used for bootloader entry.
 - **I²C** — I2C2 slave at address `0x0B`. Carries exactly the same frames as the UART.
 - **CAN 2.0** — 1 Mbit/s, 11-bit IDs. A periodic status broadcast plus a small set of short commands. Register read/write is not available on CAN.
 
 All three ports are served by `openbms_comm.c`.
 
-## OpenBMS Binary Protocol
+## OpenBatt BMS Binary Protocol
 
-The protocol is a simple request/response scheme. There is no device address in the frame — one host talks to one OpenBMS board. Every transaction is started by the host; on UART and I²C the device never speaks unsolicited.
+The protocol is a simple request/response scheme. There is no device address in the frame — one host talks to one OpenBatt BMS 7S board. Every transaction is started by the host; on UART and I²C the device never speaks unsolicited.
 
 | Layer | Name | Responsibility |
 |-------|------|----------------|
-| Application | OpenBMS register map | Register addresses, data types, access rights, commands |
-| Transport | OpenBMS frame | Command byte, address, length byte, additive checksum |
+| Application | OpenBatt BMS register map | Register addresses, data types, access rights, commands |
+| Transport | OpenBatt BMS frame | Command byte, address, length byte, additive checksum |
 | Physical | UART or I²C | UART 230400 baud 8N1, or I²C slave `0x0B` |
 
 ### Frame structure
@@ -64,9 +64,10 @@ Register data is a raw memory image of the firmware's struct field. The host mus
 | 0x17 | `CC_ADS_STANDBY` | 1 byte, `0` or `1` | NORMAL_RUN, FETs off | UART, I²C | Test build only. 1 puts the ADS131M08 in standby (dividers stay on), 0 wakes it |
 | 0x18 | `CC_MEAS_OFF` | 1 byte, `0` or `1` | NORMAL_RUN, FETs off | UART, I²C | Test build only. 1 switches the cell dividers off (readings show the zero point), 0 on |
 | 0x19 | `CC_EEPROM_FG_STATE` | 1 byte: 1 store, 2 erase | 1: NORMAL_RUN with a model loaded; 2: STARTUP, NORMAL_RUN, FAULT | UART, I²C | 1 stores the fuel gauge state written to `0x9C`, 2 erases the stored state. See [Fuel gauge state](#fuel-gauge-state--0x9b-and-0x9c) |
+| 0x1A | `CC_BALANCE_TEST` | 1 byte: cell mask (bit 0 = cell 1), `0` off | NORMAL_RUN without a protection trigger (`0` is always accepted) | UART, I²C | Test build only. Turns on the balancers of the cells in the mask, in place of normal balancing. A cell drops out of the mask at `voltage_cell_min`; all stop at `0`, a trip or when the device leaves NORMAL_RUN |
 | 0x42 | `CC_BOOTLOADER` | — | any state but SHUTDOWN | UART | Reset into the bootloader, see below |
 
-A command with the wrong argument length or value returns `CE_WRONG_CMD`. A command sent in a state where it is not allowed returns `CE_STATE`. An unknown command returns `CE_WRONG_CMD`; this includes the test-build commands (`0x13`, `0x17`, `0x18`) in a normal build. `0x0E` is unused.
+A command with the wrong argument length or value returns `CE_WRONG_CMD`. A command sent in a state where it is not allowed returns `CE_STATE`. An unknown command returns `CE_WRONG_CMD`; this includes the test-build commands (`0x13`, `0x17`, `0x18`, `0x1A`) in a normal build. `0x0E` is unused.
 
 The test build is enabled with `#define OPENBMS_TEST` in `firmware/Core/Inc/config.h`. Besides the commands above it adds two read-only registers, `0x08` and `0x1E`.
 
@@ -496,7 +497,7 @@ The host can read, back up and restore them: `FuelGauge_State_t` (132 bytes) is 
 | 92 | `uint8[7]` | `cell_soh`, % |
 | 99 | `float[7]` | `bal_target_ah`, Ah still to bleed |
 | 127 | `uint8` | `last_charge`: 0 discharge, 1 charge, 2 not known |
-| 128 | `float` | `cycle_ah`, discharged Ah toward the next full cycle |
+| 128 | `float` | `cycle_ah`, total discharged Ah (never reset) |
 
 ### Protection bits — `protection_trigger` (`0x12`)
 
@@ -555,7 +556,7 @@ Saves run in the background, one 64-byte page per main loop pass, so the protect
 | Bit | Name | Meaning |
 |-----|------|---------|
 | 0 | AT_REST | \|I\| below 50 mA and no cell balancing |
-| 1 | RELAXED | this rest: every cell settled (dV/dt below 4 µV/s between two 1 min averages) |
+| 1 | RELAXED | this rest: every cell settled: dV/dt below 4 µV/s between two 1 min averages, or an SOC drift below 2.88 %/h where the OCV curve is steeper |
 | 2 | REST_CORRECTED | this rest: the OCV correction was done |
 | 3 | CAP_POINT | this rest: a capacity learning point was stored |
 | 4 | CAP_UPDATED | this rest: a cell's capacity was updated |

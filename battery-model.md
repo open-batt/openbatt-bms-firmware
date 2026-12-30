@@ -21,7 +21,7 @@ hidden states from the measurable signals. Without a model, the firmware has no 
 to interpret what the voltage and current measurements actually mean in terms of 
 remaining charge, health, or available power.
 
-In the **OpenBMS firmware** the battery model serves as the core engine for 
+In the **OpenBatt BMS Firmware** the battery model serves as the core engine for 
 estimating:
 
 - **SOC (State of Charge)** — how much charge remains, expressed as a percentage
@@ -100,7 +100,7 @@ for the full register map.
 ### Parameter Extraction
 
 There are several methods to extract battery model parameters, each with different
-trade-offs between accuracy, equipment requirements, and complexity. OpenBMS
+trade-offs between accuracy, equipment requirements, and complexity. The BMS 7S
 extracts them **on the board** with a **Hybrid Pulse Power Characterization (HPPC) test**,
 so no lab equipment or PC-side processing is needed. The test only has to be run
 once per pack, once for charge and once for discharge.
@@ -128,10 +128,10 @@ At runtime the firmware interpolates between table entries to get the parameter
 values at the current SOC and current direction.
 
 #### HPPC battery charging test:
-<img src="images/hppc_charging.png" width="80%"/>
+<img src="images/hppc_charging.PNG" width="80%"/>
 
 #### HPPC battery discharging test:
-<img src="images/hppc_discharging.png" width="80%"/>
+<img src="images/hppc_discharging.PNG" width="80%"/>
 
 ### Additional Battery Parameters
 
@@ -245,7 +245,9 @@ it works out the noise of every step from what is known about the sensors and th
   pack wiring). The filter carries a shared resistance scale as a *consider*
   parameter (Schmidt-Kalman): it is not estimated, but its uncertainty
   (variance 0.1 of ln k, about ×0.73–×1.37) is included in the gain, so a resistance
-  error does not get read as an SOC error.
+  error does not get read as an SOC error. Below 15 °C its standard deviation grows
+  by 0.1 per °C, since a cold cell's measured resistance is well above the model
+  (2× at 2 °C, 3× at -11 °C).
 - **P0** — right after the seed the state uncertainty is 0.05² for SOC and 0.02² V²
   for V_RC.
 
@@ -276,6 +278,10 @@ mismatch is exactly what they're there to represent.
 In the firmware these guards are:
 
 - A residual larger than **4 σ** of the filter's own uncertainty is treated as a glitch.
+  A cell rejected for **30 s** is used again, with its measurement noise raised so the
+  residual sits on the gate, so a lasting offset cannot lock the cell out.
+- While a balancer is on, the cell readings are held (refreshed only in the balancing
+  pauses), and no voltage correction is done on them.
 - One correction may move SOC by at most **1 % per second**.
 - Below **50 mA** the pack counts as at rest and the SOC row of the Kalman gain is blocked.
 - A time step longer than **0.5 s** (after an HPPC test, a stall or at boot) is skipped
@@ -285,6 +291,9 @@ In the firmware these guards are:
   voltage filters have settled. While the last current direction is not known, the
   seed uses the mean of the charge and discharge OCV tables, so the error is at most
   half the hysteresis either way.
+- The saved SOC is checked at the first rest after boot (dV/dt below 50 µV/s). If a
+  cell is more than **100 mV** from the OCV of its saved SOC (for example the pack was
+  charged while the BMS was off), every cell is set from the OCV again.
 
 ## Corrections Beyond the Kalman Filter
 
@@ -293,14 +302,18 @@ it right over days and months:
 
 - **Full charge** — while charging, when the highest cell reaches
   `charge_monitor_cell_mv` and the current has dropped to `charging_term_current`
-  for 10 s, every cell within 20 mV of the highest one is set to 100 %. Set
+  for 10 s, every cell within 20 mV of the highest one is set to 100 %. Not below
+  10 °C: there the cell resistance makes the charger stop before the cell is full. Set
   `charging_term_current` above the charger's own cut-off current, otherwise the
   charger stops before this is seen.
 - **Rest correction** — after a rest (no current) of 30 min, or 5 min once the
-  voltage has settled (dV/dt below 4 µV/s), SOC is pulled toward the OCV reading.
+  voltage has settled (dV/dt below 4 µV/s, or an SOC drift below 2.88 %/h where the
+  OCV curve is steeper), SOC is pulled toward the OCV reading.
   The weight depends on how steep the OCV curve is there: up to 80 % on a steep part,
-  nothing where the curve is flat (below 1 mV per % SOC).
-- **Shown SOC** — a correction never makes the reported SOC jump. The reported
+  nothing where the curve is flat (below 1 mV per % SOC). A gap above 20 % SOC is
+  taken fully.
+- **Shown SOC** — a correction makes the reported SOC jump only after a rest gap
+  above 20 % or the check after boot; otherwise it never jumps. The reported
   value (`cell_soc` `0x92`, `relative_soc` `0x90`, the CAN status) holds still at
   rest, and the gap is spread over the next charge or discharge so that the reported
   and the internal SOC reach 0 % or 100 % together. `cell_soc_f` (`0xD0`) shows the
@@ -328,7 +341,8 @@ bias the result.
 
 Each update sets the cell's `capacity_ah` (`0xD4`), the SOH (`cell_soh` `0x93`,
 learned capacity / `cell_capacity`) and counts `capacity_update_count` (`0x97`).
-`cycle_count` (`0xD7`) adds one for every `q_nom_ah` of discharged charge.
+`cycle_count` (`0xD7`) is the total discharged charge divided by `q_nom_ah`, so it is
+recalculated when the capacity changes.
 
 ### SOC Balancing
 
@@ -395,7 +409,7 @@ resistor built inside and an XT60 connector.
 <img src="images/setup.jpg" width="80%"/>
 
 Battery charging was ran with 2 A, and discharging was ran also with 2 A by
-enabling two of the test bench's 25 Ω resistors in parallel. This example was made
+enabling two of the OpenBatt Load 600's 25 Ω resistors in parallel. This example was made
 before the extraction moved onto the board: the HPPC test was logged on a PC and
 the parameters were extracted offline by the original PC pipeline, once for the
 charge log and once for the discharge log. The on-board extraction is a port of

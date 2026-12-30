@@ -1,6 +1,6 @@
 # 🚀 How to Use
 
-A brief, end-to-end walkthrough: get the repo set up, flash the board, give it a config, run the on-board HPPC test, and use the BMS. Each step links to the doc with the full detail — this page is just the path through them in order. All steps go through the register map and commands in [communication-protocol.md](communication-protocol.md); any host that speaks the OpenBMS frames over UART (230400 baud) or I²C (`0x0B`) can do them, for example [openbms-studio](https://github.com/open-batt/openbms-studio).
+A brief, end-to-end walkthrough: get the repo set up, flash the board, give it a config, run the on-board HPPC test, and use the BMS. Each step links to the doc with the full detail — this page is just the path through them in order. All steps go through the register map and commands in [communication-protocol.md](communication-protocol.md); any host that speaks the OpenBatt BMS frames over UART (230400 baud) or I²C (`0x0B`) can do them, for example [OpenBatt Studio](https://github.com/open-batt/openbatt-studio).
 
 ## 1. First-time setup
 
@@ -28,7 +28,7 @@ Check the board: `ctrl_state` (`0x13`) should be 1 (NORMAL_RUN), `error_flags` (
 
 ## 4. Run the HPPC test on the board
 
-The BMS measures its own battery model with an HPPC test. This runs on real hardware — the board, the battery pack, and a charger or a load (e.g. a resistive test bench). The BMS switches the FET itself; the charger or load just has to be connected. Example setup:
+The BMS measures its own battery model with an HPPC test. This runs on real hardware — the board, the battery pack, and a charger or a load (e.g. the OpenBatt Load 600 resistive load). The BMS switches the FET itself; the charger or load just has to be connected. Example setup:
 
 <img src="images/setup.jpg" width="80%"/>
 
