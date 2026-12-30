@@ -29,6 +29,8 @@
 
 #ifdef OPENBMS_TEST
 static uint32_t ctrl_test_loop_time_us[2] = {0, 0};   // [0] last pass, [1] longest pass since boot
+static uint8_t  ctrl_test_balance_mask    = 0;        // CC_BALANCE_TEST: cells bled on request, 0 = normal balancing
+static void     Ctrl_TestBalanceRun(bool allowed);
 #endif
 
 #define CTRL_PROT_CHARGE_MIN_MA          (50.0f)
@@ -575,7 +577,16 @@ void Ctrl_Run(void)
   Periph_SetPreFET(run_pre_fet);
 
   run_balance = EEPROM_ConfigLoaded() && (system_data.ctrl_state == CTRL_STATE_NORMAL_RUN) && (system_data.protection_trigger == 0);
+#ifdef OPENBMS_TEST
+  Ctrl_TestBalanceRun(run_balance);
+  if(ctrl_test_balance_mask != 0)
+  {
+    Periph_SetBalance(ctrl_test_balance_mask);
+  }
+  else if(EEPROM_FuelGaugeLoaded())
+#else
   if(EEPROM_FuelGaugeLoaded())
+#endif
   {
     Periph_SetBalance(Balance_Run(run_balance, FuelGauge_GetBalanceTarget()));
   }
@@ -598,6 +609,35 @@ void Ctrl_Run(void)
 const uint32_t *Ctrl_TestLoopTime(void)
 {
   return ctrl_test_loop_time_us;
+}
+void Ctrl_TestBalance(uint8_t mask)
+{
+  ctrl_test_balance_mask = mask;
+}
+static void Ctrl_TestBalanceRun(bool allowed)
+{
+  Peripheral_Data_t pd;
+  uint8_t           cell_count = config_data.cell_count;
+
+  if(!allowed)
+  {
+    ctrl_test_balance_mask = 0;
+    return;
+  }
+
+  Periph_GetData(&pd);
+  if(cell_count > SYS_CELL_COUNT_MAX)
+  {
+    cell_count = SYS_CELL_COUNT_MAX;
+  }
+
+  for(uint8_t i = 0; i < SYS_CELL_COUNT_MAX; i++)
+  {
+    if(i >= cell_count || pd.cell_voltage[i] <= (float)config_data.voltage_cell_min)
+    {
+      ctrl_test_balance_mask &= (uint8_t)~(1U << i);
+    }
+  }
 }
 #endif
 const Config_Data_t *Ctrl_GetConfig(void)

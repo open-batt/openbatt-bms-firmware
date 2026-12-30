@@ -29,6 +29,7 @@ void Ctrl_RequestReset(bool bootloader);                                        
 
 #ifdef OPENBMS_TEST
 const uint32_t *Ctrl_TestLoopTime(void);                                          // test build: [0] last, [1] longest Ctrl_Run pass since boot, in us
+void            Ctrl_TestBalance(uint8_t mask);                                   // test build: CC_BALANCE_TEST, these cells bleed (bit i = cell i), 0 = normal balancing
 #endif
 
 

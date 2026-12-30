@@ -56,6 +56,7 @@ _Static_assert((offsetof(FuelGauge_Data_t, cycle_count) - offsetof(FuelGauge_Dat
 
 #define FG_GATE_SIGMA                   (4.0f)
 #define FG_GATE_SIGMA_SQ                (FG_GATE_SIGMA * FG_GATE_SIGMA)
+#define FG_GATE_HOLD_MS                 (30000.0f)      // a cell rejected this long is used again, its measurement noise raised so the error sits on the gate
 
 #define FG_MAX_SOC_RATE_PCT_PER_S       (1.0f)
 
@@ -89,13 +90,18 @@ _Static_assert((offsetof(FuelGauge_Data_t, cycle_count) - offsetof(FuelGauge_Dat
 
 #define FG_FULL_HOLD_MS                 (10000U)
 #define FG_FULL_CELL_WINDOW_MV          (20.0f)         // cells this close to the highest one are full too (about 2 % SOC at the top)
+#define FG_FULL_TEMP_MIN_C              (10.0f)         // below this the charger stops early (high resistance), so FULL is not 100 %
 
 #define FG_REST_MIN_MS                  (300000UL)      // 5 min
 #define FG_REST_MAX_MS                  (1800000UL)     // 30 min
 #define FG_REST_WINDOW_MS               (60000UL)       // 1 min
 #define FG_REST_DVDT_MAX_V_PER_S        (4e-6f)         // 4 uV/s
+#define FG_REST_SOC_RATE_MAX_PER_S      (8e-6f)         // 2.88 %/h of SOC, equals 4 uV/s at 5 mV/% (also relaxed when the OCV is steeper)
 
 #define FG_REST_WEIGHT_MAX              (0.8f)
+#define FG_REST_BIG_GAP                 (0.2f)          // 20 %: a rest correction this large is taken fully, the shown SOC jumps too
+#define FG_MISMATCH_DVDT_MAX_V_PER_S    (50e-6f)        // 50 uV/s: rested enough to check the saved SOC after boot
+#define FG_MISMATCH_MV                  (100.0f)        // a rested cell this far from the OCV of the saved SOC: the saved SOC is replaced by the OCV one
 #define FG_REST_SLOPE_FULL_MV_PER_PCT   (5.0f)
 #define FG_REST_SLOPE_MIN_MV_PER_PCT    (1.0f)
 
@@ -117,7 +123,6 @@ _Static_assert((offsetof(FuelGauge_Data_t, cycle_count) - offsetof(FuelGauge_Dat
 #define FG_SOH_MAX_PCT                  (255.0f)        // cell_soh is 8 bits
 
 #define FG_CYCLE_COUNT_MAX              (0xFFFFU)       // cycle_count stops here
-#define FG_STATE_CYCLE_AH_MAX           (2.0f)          // saved partial cycle: at most this many q_nom_ah (a capacity update may lower q_nom_ah below it)
 
 #define FG_SHOWN_SNAP                   (1e-4f)
 
@@ -125,6 +130,8 @@ _Static_assert((offsetof(FuelGauge_Data_t, cycle_count) - offsetof(FuelGauge_Dat
 #define FG_KF_CURRENT_GAIN_ERROR        (0.01f)         // current sensor gain error (1 %)
 #define FG_KF_MODEL_ERROR               (0.2f)          // relative error of the R0, R1, R2, tau1, tau2 tables (20 %)
 #define FG_KF_R_SCALE_VAR               (0.1f)          // variance of ln(resistance scale): about x0.73 .. x1.37
+#define FG_KF_R_SCALE_COLD_C            (15.0f)         // below this the resistance scale uncertainty grows (measured R 2x model at 2 C, 3x at -11 C)
+#define FG_KF_R_SCALE_SIGMA_PER_C       (0.1f)          // growth of the ln(resistance scale) standard deviation per degC below FG_KF_R_SCALE_COLD_C
 
 typedef struct
 {
@@ -172,6 +179,7 @@ static float              fg_rest_v_prev[SYS_CELL_COUNT_MAX];
 static float              fg_rest_i_sum[SYS_CELL_COUNT_MAX];     // cell current in A (drain included) summed over the window
 static bool               fg_rest_have_prev   = false;
 static bool               fg_rest_relaxed     = false;
+static bool               fg_mismatch_check   = false;  // the seed took the saved SOC, not checked against the rested OCV yet
 
 static double             fg_cap_q_ah[SYS_CELL_COUNT_MAX];
 static uint32_t           fg_cap_ms           = 0;
@@ -187,11 +195,13 @@ static uint8_t            fg_status           = 0;      // 0x98, FG_STATUS_* bit
 static float              fg_temp_c           = 0.0f;   // last NTC temperature
 static bool               fg_temp_ok          = false;  // fg_temp_c is a real temperature
 static float              fg_bal_target_ah[SYS_CELL_COUNT_MAX];   // SOC balancing: Ah each cell still has to bleed
+static float              fg_gate_ms[SYS_CELL_COUNT_MAX];          // time each cell has been rejected by the gate
+static float              fg_rscale_var       = FG_KF_R_SCALE_VAR;  // variance of ln(resistance scale) at the present temperature
 static float              fg_p_rscale[SYS_CELL_COUNT_MAX][3];     // covariance of the states with the resistance scale: P03, P13, P23
 static uint16_t           fg_bal_target_mah[SYS_CELL_COUNT_MAX];  // the same in mAh (0x9A)
 static bool               fg_bal_rest_done    = false;  // the balancing target was taken at this rest
 
-static double             fg_cycle_ah         = 0.0;    // discharged charge toward the next cycle, Ah
+static double             fg_cycle_ah         = 0.0;    // total discharged charge, Ah (never reset)
 static float              fg_soc_carry[SYS_CELL_COUNT_MAX];       // coulomb count: the part of the SOC steps the float SOC could not hold yet
 
 static float              fg_state_shown[SYS_CELL_COUNT_MAX];
@@ -218,6 +228,7 @@ static void  FuelGauge_CapacityPoint(const Peripheral_Data_t *pd);
 static void  FuelGauge_BalanceTargetSet(void);
 static void  FuelGauge_BalanceTargetClear(void);
 static void  FuelGauge_RestReset(void);
+static void  FuelGauge_MismatchCheck(void);
 static void  FuelGauge_FullReset(void);
 static void  FuelGauge_Anchor(uint8_t idx, float soc, float weight);
 static void  FuelGauge_CapacityReset(void);
@@ -229,7 +240,7 @@ static bool  FuelGauge_AllFinite(const float *values, uint32_t count);
 static float FuelGauge_BleedCurrent(const Peripheral_Data_t *pd, uint8_t cell);
 static void  FuelGauge_UpdateCell(uint8_t idx, float dt_s, float i_prev_a, float i_now_a,
                                   float v_meas_v, const FuelGauge_Branch_t *predict,
-                                  const FuelGauge_Branch_t *measure, bool at_rest);
+                                  const FuelGauge_Branch_t *measure, bool at_rest, bool v_fresh);
 
 static bool FuelGauge_AllFinite(const float *values, uint32_t count)
 {
@@ -386,6 +397,21 @@ static float FuelGauge_RestSoc(uint8_t idx, float voltage_v, float *slope)
   *slope = 0.5f * (FuelGauge_LookupSlope(ocv_chg, soc) + FuelGauge_LookupSlope(ocv_dis, soc));
   return soc;
 }
+static float FuelGauge_RestOcv(uint8_t idx, float soc)
+{
+  const float *ocv_chg = fg_data->cell[idx].ocv_chg;
+  const float *ocv_dis = fg_data->cell[idx].ocv_dis;
+
+  if(fg_branch_known)
+  {
+    if(fg_branch_charge)
+    {
+      return FuelGauge_Lookup(ocv_chg, soc);
+    }
+    return FuelGauge_Lookup(ocv_dis, soc);
+  }
+  return 0.5f * (FuelGauge_Lookup(ocv_chg, soc) + FuelGauge_Lookup(ocv_dis, soc));
+}
 static bool FuelGauge_SelectBranch(float current_a, bool prev_charge)
 {
   if(current_a >  FG_CURRENT_DEADZONE_A) return true;
@@ -465,7 +491,7 @@ static float FuelGauge_CellDrainCurrent(const Peripheral_Data_t *pd, uint8_t cel
 }
 static void FuelGauge_UpdateCell(uint8_t idx, float dt_s, float i_prev_a, float i_now_a,
                                  float v_meas_v, const FuelGauge_Branch_t *predict,
-                                 const FuelGauge_Branch_t *measure, bool at_rest)
+                                 const FuelGauge_Branch_t *measure, bool at_rest, bool v_fresh)
 {
   float soc  = fg_data->cell_soc_f[idx];
   float vrc1 = fg_data->cell_vrc1[idx];
@@ -484,7 +510,7 @@ static void FuelGauge_UpdateCell(uint8_t idx, float dt_s, float i_prev_a, float 
   p[0][3] = fg_p_rscale[idx][0];
   p[1][3] = fg_p_rscale[idx][1];
   p[2][3] = fg_p_rscale[idx][2];
-  p[3][3] = FG_KF_R_SCALE_VAR;
+  p[3][3] = fg_rscale_var;
   for(uint8_t r = 1; r < 4; r++)
   {
     for(uint8_t c = 0; c < r; c++)
@@ -601,6 +627,29 @@ static void FuelGauge_UpdateCell(uint8_t idx, float dt_s, float i_prev_a, float 
 
   if(s < FG_MIN_INNOVATION_COV) s = FG_MIN_INNOVATION_COV;
 
+  float y   = v_meas_v - v_pred;
+  float nis = (y * y) / s;
+  bool  use = v_fresh;
+
+  if(v_fresh && nis > FG_GATE_SIGMA_SQ)
+  {
+    fg_gate_ms[idx] += dt_s * 1000.0f;
+    if(fg_gate_ms[idx] < FG_GATE_HOLD_MS)
+    {
+      use = false;
+    }
+    else
+    {
+      float r_add = (y * y) / FG_GATE_SIGMA_SQ - s;
+      r_meas += r_add;
+      s      += r_add;
+    }
+  }
+  else if(v_fresh)
+  {
+    fg_gate_ms[idx] = 0.0f;
+  }
+
   float kg[4];
   for(uint8_t r = 0; r < 4; r++)
   {
@@ -613,10 +662,7 @@ static void FuelGauge_UpdateCell(uint8_t idx, float dt_s, float i_prev_a, float 
     kg[0] = 0.0f;
   }
 
-  float y   = v_meas_v - v_pred;
-  float nis = (y * y) / s;
-
-  if(nis <= FG_GATE_SIGMA_SQ)
+  if(use)
   {
     float scale        = 1.0f;
     float implied_dsoc = kg[0] * y;
@@ -766,6 +812,7 @@ static void FuelGauge_Seed(const Peripheral_Data_t *pd, float current_a)
     fg_data->cell_p[i][4] = 0.0f;
     fg_data->cell_p[i][5] = FG_P0_VRC;
     memset(fg_p_rscale[i], 0, sizeof(fg_p_rscale[i]));
+    fg_gate_ms[i]         = 0.0f;
 
     if(fg_state_soc_valid)
     {
@@ -782,6 +829,7 @@ static void FuelGauge_Seed(const Peripheral_Data_t *pd, float current_a)
   {
     fg_state_request = true;
   }
+  fg_mismatch_check  = fg_state_soc_valid;
   fg_state_soc_valid = false;
   fg_state_cycles    = fg_data->cycle_count;
 
@@ -942,11 +990,19 @@ static void FuelGauge_UpdateTemperature(float temp_c)
     FuelGauge_ClearTempScale(&fg_temp_scale_dis);
     FuelGauge_ClearTempScale(&fg_temp_scale_chg);
     fg_temp_capacity = 1.0f;
+    fg_rscale_var    = FG_KF_R_SCALE_VAR;
     return;
   }
 
   fg_temp_c  = temp_c;
   fg_temp_ok = true;
+
+  float sigma = sqrtf(FG_KF_R_SCALE_VAR);
+  if(temp_c < FG_KF_R_SCALE_COLD_C)
+  {
+    sigma += (FG_KF_R_SCALE_COLD_C - temp_c) * FG_KF_R_SCALE_SIGMA_PER_C;
+  }
+  fg_rscale_var = sigma * sigma;
 
   FuelGauge_SetTempScale(&fg_temp_scale_dis, temp_c, fg_data->model_temp_dis_c);
   FuelGauge_SetTempScale(&fg_temp_scale_chg, temp_c, fg_data->model_temp_chg_c);
@@ -1101,6 +1157,11 @@ static void FuelGauge_CheckFull(const Peripheral_Data_t *pd, float current_a, ui
          (top_mv >= (float)fg_config->charge_monitor_cell_mv) &&
          (current_a * 1000.0f <= (float)fg_config->charging_term_current);
 
+  if(fg_temp_ok && fg_temp_c < FG_FULL_TEMP_MIN_C)
+  {
+    full = false;
+  }
+
   if(!full)
   {
     fg_full_ms = 0;
@@ -1171,7 +1232,8 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
   if(fg_rest_window_ms >= FG_REST_WINDOW_MS)
   {
     float window_s  = (float)fg_rest_window_ms / 1000.0f;
-    float dvdt_max  = 0.0f;
+    bool  relaxed   = true;
+    bool  rested    = true;
 
     for(uint8_t i = 0; i < fg_config->cell_count; i++)
     {
@@ -1209,9 +1271,19 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
         }
 
         dvdt = fabsf((avg - fg_rest_v_prev[i]) / window_s - drift_v_per_s);
-        if(dvdt > dvdt_max)
+
+        bool cell_relaxed = (dvdt < FG_REST_DVDT_MAX_V_PER_S);
+        if(!cell_relaxed && isfinite(slope_v) && slope_v > 0.0f)
         {
-          dvdt_max = dvdt;
+          cell_relaxed = ((dvdt / slope_v) < FG_REST_SOC_RATE_MAX_PER_S);
+        }
+        if(!cell_relaxed)
+        {
+          relaxed = false;
+        }
+        if(!(dvdt < FG_MISMATCH_DVDT_MAX_V_PER_S))
+        {
+          rested = false;
         }
       }
       fg_rest_v_prev[i] = avg;
@@ -1221,7 +1293,12 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
 
     if(fg_rest_have_prev)
     {
-      fg_rest_relaxed = (dvdt_max < FG_REST_DVDT_MAX_V_PER_S);
+      fg_rest_relaxed = relaxed;
+      if(rested && fg_mismatch_check)
+      {
+        fg_mismatch_check = false;
+        FuelGauge_MismatchCheck();
+      }
     }
     fg_rest_have_prev = true;
     fg_rest_window_ms = 0;
@@ -1256,6 +1333,7 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
     float slope;
     float slope_mv_per_pct;
     float weight;
+    bool  big_gap;
 
     soc_ocv          = FuelGauge_RestSoc(i, fg_rest_v_prev[i], &slope);
     slope_mv_per_pct = slope * 1000.0f / 100.0f;
@@ -1272,7 +1350,18 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
     }
     weight = weight * FG_REST_WEIGHT_MAX;
 
+    big_gap = (fabsf(soc_ocv - fg_data->cell_soc_f[i]) > FG_REST_BIG_GAP);
+    if(big_gap)
+    {
+      weight = 1.0f;
+    }
+
     FuelGauge_Anchor(i, soc_ocv, weight);
+
+    if(big_gap)
+    {
+      fg_data->cell_soc_shown_f[i] = fg_data->cell_soc_f[i];
+    }
 
     fg_data->cell_vrc1[i] = 0.0f;
     fg_data->cell_vrc2[i] = 0.0f;
@@ -1281,6 +1370,37 @@ static void FuelGauge_CheckRest(const Peripheral_Data_t *pd, float current_a, bo
   fg_state_request = true;
 }
 
+static void FuelGauge_MismatchCheck(void)
+{
+  bool mismatch = false;
+
+  for(uint8_t i = 0; i < fg_config->cell_count; i++)
+  {
+    float dv_mv = (fg_rest_v_prev[i] - FuelGauge_RestOcv(i, fg_data->cell_soc_f[i])) * 1000.0f;
+
+    if(isfinite(dv_mv) && fabsf(dv_mv) > FG_MISMATCH_MV)
+    {
+      mismatch = true;
+    }
+  }
+  if(!mismatch)
+  {
+    return;
+  }
+
+  for(uint8_t i = 0; i < fg_config->cell_count; i++)
+  {
+    float slope;
+    float soc_ocv = FuelGauge_RestSoc(i, fg_rest_v_prev[i], &slope);
+
+    FuelGauge_Anchor(i, soc_ocv, 1.0f);
+    fg_data->cell_p[i][0]        = FG_P0_SOC;
+    fg_data->cell_soc_shown_f[i] = fg_data->cell_soc_f[i];
+    fg_data->cell_vrc1[i]        = 0.0f;
+    fg_data->cell_vrc2[i]        = 0.0f;
+  }
+  fg_state_request = true;
+}
 static void FuelGauge_CapacityReset(void)
 {
   for(uint8_t i = 0; i < SYS_CELL_COUNT_MAX; i++)
@@ -1405,16 +1525,18 @@ static void FuelGauge_CycleCount(float current_a, uint32_t elapsed_ms)
     return;
   }
 
+  double cycles;
+
   fg_cycle_ah += (double)(-current_a * ((float)elapsed_ms / 1000.0f) / 3600.0f);
 
-  if(fg_cycle_ah >= (double)fg_data->q_nom_ah)
+  cycles = fg_cycle_ah / (double)fg_data->q_nom_ah;
+  if(cycles >= (double)FG_CYCLE_COUNT_MAX)
   {
-    fg_cycle_ah -= (double)fg_data->q_nom_ah;
-
-    if(fg_data->cycle_count < FG_CYCLE_COUNT_MAX)
-    {
-      fg_data->cycle_count++;
-    }
+    fg_data->cycle_count = FG_CYCLE_COUNT_MAX;
+  }
+  else
+  {
+    fg_data->cycle_count = (uint16_t)cycles;
   }
 }
 
@@ -1436,6 +1558,7 @@ void FuelGauge_Init(FuelGauge_Data_t *data, const Config_Data_t *config)
   fg_full_done      = false;
   fg_state_request  = false;
   fg_state_soc_valid = false;
+  fg_mismatch_check  = false;
   FuelGauge_BalanceTargetClear();
   FuelGauge_FullReset();
   FuelGauge_RestReset();
@@ -1494,6 +1617,8 @@ void FuelGauge_Run(void)
                  (fabsf(i_now_a) < FG_CURRENT_DEADZONE_A) &&
                  !balancing;
 
+  bool v_fresh = !Periph_CellVoltageHeld();
+
   float soc_before[SYS_CELL_COUNT_MAX];
   memcpy(soc_before, fg_data->cell_soc_f, sizeof(soc_before));
 
@@ -1506,7 +1631,7 @@ void FuelGauge_Run(void)
 
     FuelGauge_UpdateCell(i, dt_s, fg_prev_current_a - fg_prev_bleed_a[i], i_now_a - bleed_a,
                          pd.cell_voltage[i] / 1000.0f,
-                         &branch_predict, &branch_measure, at_rest);
+                         &branch_predict, &branch_measure, at_rest, v_fresh);
 
     fg_prev_bleed_a[i] = bleed_a;
 
@@ -1602,6 +1727,10 @@ static void FuelGauge_BalanceTargetSet(void)
     slope_mv_per_pct = slope * 1000.0f / 100.0f;
     if(!isfinite(soc_ocv[i]) || !(slope_mv_per_pct >= FG_BAL_SLOPE_MIN_MV_PER_PCT) ||
        !(fg_data->cell[i].capacity_ah > 0.0f))
+    {
+      return;
+    }
+    if(!(soc_ocv[i] > fg_data->soc_grid[0] / 100.0f))
     {
       return;
     }
@@ -1814,7 +1943,7 @@ bool FuelGauge_StateValid(const FuelGauge_State_t *state)
     return false;
   }
 
-  if(!isfinite(state->cycle_ah) || state->cycle_ah < 0.0f || state->cycle_ah > FG_STATE_CYCLE_AH_MAX * state->q_nom_ah)
+  if(!isfinite(state->cycle_ah) || state->cycle_ah < 0.0f)
   {
     return false;
   }

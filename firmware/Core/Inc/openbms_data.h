@@ -177,7 +177,7 @@ typedef struct __attribute__((packed, aligned(4)))
     float       cell_vrc1[SYS_CELL_COUNT_MAX];                             // last estimated V_RC1 per cell in V
     float       cell_vrc2[SYS_CELL_COUNT_MAX];                             // last estimated V_RC2 per cell in V
     float       cell_p[SYS_CELL_COUNT_MAX][6];                             // full covariance upper triangle per cell
-    uint16_t    cycle_count;                              // full cycles: discharged charge / q_nom_ah, saved with the fuel gauge state
+    uint16_t    cycle_count;                              // full cycles: total discharged charge (cycle_ah) / q_nom_ah
     uint16_t    learning_status;                          // FG_LEARN_* bits: tables per direction (HPPC or host), fuel gauge runs only with FG_LEARN_COMPLETE
     uint16_t    capacity_update_count;                    // times the learned capacity changed, saved with the fuel gauge state
 
@@ -194,7 +194,7 @@ typedef struct __attribute__((packed))
     uint8_t  cell_soh[SYS_CELL_COUNT_MAX];                             // SOH per cell in %
     float    bal_target_ah[SYS_CELL_COUNT_MAX];                        // SOC balancing: charge each cell still has to bleed, Ah
     uint8_t  last_charge;                                              // direction of the last current: 1 charge, 0 discharge, 2 not known (OCV table at the next rest)
-    float    cycle_ah;                                                 // discharged charge toward the next full cycle, Ah
+    float    cycle_ah;                                                 // total discharged charge, Ah (never reset)
 } FuelGauge_State_t;
 
 typedef struct __attribute__((packed))

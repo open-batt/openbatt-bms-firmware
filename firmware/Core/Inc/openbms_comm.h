@@ -56,6 +56,7 @@ typedef enum
     CC_ADS_STANDBY      = 0x17,     // test build only (OPENBMS_TEST in config.h): 1 - ADS131M08 standby, 0 - wake up, dividers stay on
     CC_MEAS_OFF         = 0x18,     // test build only (OPENBMS_TEST in config.h): 1 - cell dividers off (readings show the zero point), 0 - on
     CC_EEPROM_FG_STATE  = 0x19,     // 1 - store the state written to 0x9C, 2 - erase the stored state
+    CC_BALANCE_TEST     = 0x1A,     // test build only (OPENBMS_TEST in config.h): 1 B cell mask, those balancers on (normal run, no trip) until 0, a trip or the cell at voltage_cell_min
     CC_BOOTLOADER       = 0x42,
 
 } CommCmdType_t;

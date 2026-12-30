@@ -103,6 +103,7 @@ static volatile uint8_t     ads_cal_skip                = 0;       // samples th
 static volatile uint32_t    ads_last_good_tick          = 0;     // HAL_GetTick() of the last good sample frame
 static volatile bool        per_bal_settling            = false;   // a balancer just turned off, the cell readings are still held
 static volatile uint32_t    per_bal_off_tick            = 0;       // HAL_GetTick() when the last balancer turned off
+static volatile bool        per_cell_held               = false;   // cell_voltage is held (balancer on or settling), cell_voltage_live still follows
 static volatile bool        per_meas_settling           = false;   // MEAS_CELL just went on, the cells are not read yet
 static volatile uint32_t    per_meas_on_tick            = 0;       // HAL_GetTick() when MEAS_CELL went on
 #ifdef OPENBMS_TEST
@@ -573,6 +574,7 @@ static void Periph_AdsRead(void)
         per_bal_settling = false;
       }
     }
+    per_cell_held = hold;
 
     if(per_meas_settling)
     {
@@ -850,6 +852,10 @@ void Periph_Wake(void)
 void Periph_PowerOff(void)
 {
   periph_gpio.gpio_pwr_on = false;
+}
+bool Periph_CellVoltageHeld(void)
+{
+  return per_cell_held;
 }
 bool Periph_CellMeasureReady(void)
 {

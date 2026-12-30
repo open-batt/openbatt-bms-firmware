@@ -41,6 +41,7 @@ void Periph_Off(void);                                                          
 void Periph_PowerOff(void);                                                     // PWR_ON low: the 3.3 V goes off unless WAKE_UP is high, pin written by the next Periph_Run
 void Periph_DriverReset(void);                                                  // resets a latched TPS12000 fault (DRV_MAIN_EN low for PER_DRV_RESET_MS, blocking)
 void Periph_Wake(void);                                                         // FET driver and cell measuring on (FETs stay off), pins written by the next Periph_Run
+bool Periph_CellVoltageHeld(void);                                              // cell_voltage is held while a balancer is on (refreshed only in the balance pauses)
 bool Periph_CellMeasureReady(void);                                             // cell measuring is on and the cells have been read since it went on
 void Periph_RemoveAppFlag(void);                                                // erases the app flag page, so the bootloader stays in after the next reset
 bool Periph_CellMeasureOn(void);                                          // the cell voltage dividers are switched on (MEAS_CELL), so they drain the cells

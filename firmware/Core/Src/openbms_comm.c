@@ -347,6 +347,24 @@ static CommErrorType_t Comm_ControlsSet(uint8_t cmd, uint8_t *data, uint8_t leng
         }
         break;
 
+        case CC_BALANCE_TEST:
+        {
+            if(length != 1)
+            {
+                res = CE_WRONG_CMD;
+            }
+            else if(data[0] != 0x00 &&
+                    (sys->ctrl_state != CTRL_STATE_NORMAL_RUN || sys->protection_trigger != 0))
+            {
+                res = CE_STATE;
+            }
+            else
+            {
+                Ctrl_TestBalance(data[0]);
+            }
+        }
+        break;
+
         case CC_MEAS_OFF:
         {
             if(length != 1 || (data[0] != 0x00 && data[0] != 0x01))
@@ -707,6 +725,7 @@ static void Comm_ProcessCommand(CommPort_t port)
         cmd != CC_SOC_RESET &&
         cmd != CC_ADS_STANDBY &&
         cmd != CC_MEAS_OFF &&
+        cmd != CC_BALANCE_TEST &&
         cmd != CC_REBOOT &&
         cmd != CC_PING)
     {
